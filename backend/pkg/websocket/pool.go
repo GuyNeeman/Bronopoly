@@ -134,6 +134,8 @@ func (pool *Pool) handleAction(a action) {
 		pool.handleSellProperty(a.client, a.in.Tile)
 	case ActionDeclareBankruptcy:
 		pool.handleBankruptcy(a.client)
+	case ActionUseJailCard:
+		pool.handleGetOutOfJail(a.client)
 	}
 
 	// After every action, send everyone the new state.

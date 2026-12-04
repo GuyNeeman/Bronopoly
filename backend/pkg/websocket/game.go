@@ -272,6 +272,31 @@ func (pool *Pool) HandlePlayerLanding(player *Player) {
 		player.RoundsInJail = 0
 	case "property", "airport", "utility":
 		pool.handleProperty(player, t)
+	case "chance":
+		pool.useCard(player, drawCard(chanceCards))
+	case "community":
+		pool.useCard(player, drawCard(communityCards))
+	}
+}
+
+// useCard shows everyone the card and then does what it says.
+func (pool *Pool) useCard(player *Player, card Card) {
+	pool.sendAll(Message{Type: MsgCard, Body: card})
+
+	oldPosition := player.Position
+	pool.executeCard(card, player)
+
+	// If the card moved the player (but not to prison), handle the new tile too:
+	// buying, rent, tax or another card.
+	if player.Position == oldPosition || player.InJail {
+		return
+	}
+	pool.HandlePlayerLanding(player)
+
+	// "Pay the owner double rent": landing already paid it once, so pay it once more.
+	t := pool.tileOf(player)
+	if card.Type == "nearestAirportDouble" && t.OwnerID != nil {
+		pool.handleProperty(player, t)
 	}
 }
 

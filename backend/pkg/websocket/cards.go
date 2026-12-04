@@ -1,5 +1,7 @@
 package websocket
 
+import "math/rand"
+
 type Card struct {
 	ID          int    `json:"id"`
 	Description string `json:"description"`
@@ -203,70 +205,44 @@ var chanceCards = []Card{
 	},
 }
 
-func (pool *Pool) executeCard(client *Client, card Card, player *Player, t *tile) {
+// drawCard picks a random card from the deck.
+func drawCard(deck []Card) Card {
+	return deck[rand.Intn(len(deck))]
+}
+
+// executeCard does what the card says.
+func (pool *Pool) executeCard(card Card, player *Player) {
 	switch card.Type {
 	case "money":
 		player.Money += card.Amount
 
 	case "move":
-		player.Position = card.Target
+		pool.moveForwardTo(player, card.Target)
 
 	case "moveBack":
+		// Going back never passes start, so there is no money.
 		player.Position -= card.Amount
-
 		if player.Position < 0 {
-			player.Position += len(defaultTiles)
+			player.Position += len(pool.GameState.Tiles)
 		}
 
 	case "nearestUtility":
-		found := false
-
-		for _, p := range defaultTiles {
-			if p.Type == "utility" && p.ID > player.Position {
-				player.Position = p.ID
-				found = true
-				break
-			}
-		}
-
-		if !found {
-			for _, p := range defaultTiles {
-				if p.Type == "utility" {
-					player.Position = p.ID
-					break
-				}
-			}
-		}
+		pool.moveForwardTo(player, pool.nextTileOfType(player.Position, "utility"))
 
 	case "nearestAirportDouble":
-		found := false
-
-		for _, p := range defaultTiles {
-			if p.Type == "airport" && p.ID > player.Position {
-				player.Position = p.ID
-				found = true
-				break
-			}
-		}
-
-		if !found {
-			for _, p := range defaultTiles {
-				if p.Type == "airport" {
-					player.Position = p.ID
-					break
-				}
-			}
-		}
+		pool.moveForwardTo(player, pool.nextTileOfType(player.Position, "airport"))
 
 	case "jail":
 		player.Position = 10
+		player.InJail = true
+		player.RoundsInJail = 0
 
 	case "getOutOfJail":
 		player.GetOutOfJailCards++
 
 	case "payEachPlayer":
 		for _, p := range pool.GameState.Players {
-			if p.ID != player.ID {
+			if p.ID != player.ID && !p.IsBankrupt {
 				p.Money += card.Amount
 				player.Money -= card.Amount
 			}
@@ -274,7 +250,7 @@ func (pool *Pool) executeCard(client *Client, card Card, player *Player, t *tile
 
 	case "collectEachPlayer":
 		for _, p := range pool.GameState.Players {
-			if p.ID != player.ID {
+			if p.ID != player.ID && !p.IsBankrupt {
 				p.Money -= card.Amount
 				player.Money += card.Amount
 			}
@@ -282,12 +258,30 @@ func (pool *Pool) executeCard(client *Client, card Card, player *Player, t *tile
 
 	case "repairs":
 		houses, hotels := pool.countBuildings(player)
-
-		total := houses*card.HouseCost + hotels*card.HotelCost
-
-		player.Money -= total
-
+		player.Money -= houses*card.HouseCost + hotels*card.HotelCost
 	}
+}
+
+// moveForwardTo moves the player forward to a tile.
+// If they pass start on the way, they get the round money.
+func (pool *Pool) moveForwardTo(player *Player, target int) {
+	if target < player.Position {
+		player.Money += pool.GameSettings.RoundMoney
+	}
+	player.Position = target
+}
+
+// nextTileOfType returns the next tile of this type after the given position.
+// It goes around the board, so after the last tile it starts at 0 again.
+func (pool *Pool) nextTileOfType(from int, tileType string) int {
+	tiles := pool.GameState.Tiles
+	for i := 1; i <= len(tiles); i++ {
+		n := (from + i) % len(tiles)
+		if tiles[n].Type == tileType {
+			return n
+		}
+	}
+	return from
 }
 
 func (pool *Pool) countBuildings(player *Player) (int, int) {
@@ -313,16 +307,22 @@ func (pool *Pool) countBuildings(player *Player) (int, int) {
 	return houses, hotels
 }
 
-func (pool *Pool) handleGetOutOfJail(client *Client, player *Player) {
-
-	if player.GetOutOfJailCards <= 0 {
+// handleGetOutOfJail uses a "Gefängnis frei" card, on your own turn before rolling.
+func (pool *Pool) handleGetOutOfJail(client *Client) {
+	player := pool.requireTurn(client, PhaseRoll)
+	if player == nil {
 		return
 	}
-
-	if player.Position != 10 {
+	if !player.InJail {
+		client.send(Message{Type: MsgError, Body: "Du bist nicht im Gefängnis"})
+		return
+	}
+	if player.GetOutOfJailCards <= 0 {
+		client.send(Message{Type: MsgError, Body: "Du hast keine Gefängnis-frei-Karte"})
 		return
 	}
 
 	player.GetOutOfJailCards--
 	player.InJail = false
+	player.RoundsInJail = 0
 }

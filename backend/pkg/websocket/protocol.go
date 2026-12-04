@@ -24,6 +24,7 @@ const (
 	MsgTrade       = 12 // string: trade accepted / declined
 	MsgGameOver    = 13 // GameResults: the game has ended, with the winner
 	MsgDebt        = 14 // string: name of the player who is in debt
+	MsgCard        = 15 // Card: the card a player just drew
 )
 
 // Message is the envelope for everything the server sends.
@@ -78,6 +79,7 @@ const (
 	ActionDecline      = "DECLINE"      // answer to MsgBuyProperty: no (starts an auction if enabled)
 	ActionBid          = "BID"
 	ActionPayForPrison = "PAYFORPRISON"
+	ActionUseJailCard  = "USE_JAIL_CARD" // use a "Gefängnis frei" card
 
 	// Player deals
 	ActionProposeTrade = "PROPOSE_TRADE"
