@@ -137,11 +137,13 @@ func (pool *Pool) CreateGame(client *Client) {
 //	decide  -> they landed on a free property: BUY_PROPERTY or DECLINE
 //	auction -> the property is being auctioned; the turn ends when it's over
 //	over    -> the game has ended (see GameEnd)
+//	debt    -> the current player has negative money: SELL_PROPERTY, trade or DECLARE_BANKRUPTCY
 const (
 	PhaseRoll    = "roll"
 	PhaseDecide  = "decide"
 	PhaseAuction = "auction"
 	PhaseOver    = "over"
+	PhaseDebt    = "debt"
 )
 
 // requireTurn returns the client's player if it's their turn and the game is in
@@ -193,8 +195,11 @@ func (pool *Pool) HandleRollDice(client *Client) {
 				player.Money -= prisonFee
 				player.InJail = false
 				player.RoundsInJail = 0
+				pool.HandlePlayerDebt(player)
 			}
-			pool.nextTurn()
+			if pool.GameState.Phase != PhaseDebt {
+				pool.nextTurn()
+			}
 			return
 		}
 	} else {
@@ -209,6 +214,7 @@ func (pool *Pool) HandleRollDice(client *Client) {
 	}
 
 	pool.HandlePlayerLanding(player)
+	pool.HandlePlayerDebt(player)
 
 	rollData := DiceRollData{
 		PlayerName: player.Name,
@@ -224,8 +230,8 @@ func (pool *Pool) HandleRollDice(client *Client) {
 		Body: rollData,
 	}
 
-	// End the turn, unless the player still has to decide whether to buy.
-	if pool.GameState.Phase != PhaseDecide {
+	// End the turn, unless the player still has to decide whether to buy or is in debt.
+	if pool.GameState.Phase != PhaseDecide && pool.GameState.Phase != PhaseDebt {
 		pool.nextTurn()
 	}
 
@@ -266,6 +272,22 @@ func (pool *Pool) HandlePlayerLanding(player *Player) {
 		player.RoundsInJail = 0
 	case "property", "airport", "utility":
 		pool.handleProperty(player, t)
+	}
+}
+
+// HandlePlayerDebt puts the game in "debt" if the player has negative money.
+// The turn then waits until they sell enough or give up.
+func (pool *Pool) HandlePlayerDebt(player *Player) {
+	if player.Money < 0 {
+		pool.GameState.Phase = PhaseDebt
+		pool.sendAll(Message{Type: MsgDebt, Body: player.Name})
+	}
+}
+
+// checkDebtPaid ends the turn once the player in debt has money again.
+func (pool *Pool) checkDebtPaid() {
+	if pool.GameState.Phase == PhaseDebt && pool.currentPlayer().Money >= 0 {
+		pool.nextTurn()
 	}
 }
 
@@ -388,6 +410,26 @@ func (pool *Pool) handleBuyHouse(player *Player, t *tile) {
 
 }
 
+// handleSellProperty sells a tile back to the bank for half its price.
+func (pool *Pool) handleSellProperty(client *Client, tileNumber int) {
+	player := pool.requireTurn(client, PhaseDebt)
+	if player == nil {
+		return
+	}
+	if !pool.ownsAll(player, []int{tileNumber}) {
+		client.send(Message{Type: MsgError, Body: "Das gehört dir nicht"})
+		return
+	}
+
+	t := &pool.GameState.Tiles[tileNumber]
+	player.Money += t.Price / 2
+	t.OwnerID = nil
+	t.House = nil
+	t.Level = nil
+
+	pool.checkDebtPaid()
+}
+
 // ---------------------------------------------------------------------------
 // Prison
 // ---------------------------------------------------------------------------
@@ -433,8 +475,9 @@ func (pool *Pool) clientOf(playerID string) *Client {
 // Bankruptcy
 // ---------------------------------------------------------------------------
 
-func (pool *Pool) declareBankruptcy(client *Client) {
-	player := pool.requireTurn(client, PhaseDecide)
+// declareBankruptcy takes the player out of the game. They stay in the player
+// list (so CurrentTurn still points to the right player) and can keep watching.
+func (pool *Pool) declareBankruptcy(player *Player) {
 	player.IsBankrupt = true
 	player.Money = 0
 
@@ -451,22 +494,14 @@ func (pool *Pool) declareBankruptcy(client *Client) {
 	pool.GameEnd()
 }
 
+// handleBankruptcy: the player in debt gives up.
 func (pool *Pool) handleBankruptcy(client *Client) {
-	player := pool.requireTurn(client, PhaseDecide)
+	player := pool.requireTurn(client, PhaseDebt)
 	if player == nil {
 		return
 	}
-	pool.declareBankruptcy(client)
-}
-
-func (pool *Pool) checkForBankruptcy(client *Client) {
-	player := pool.requireTurn(client, PhaseDecide)
-	if player == nil {
-		return
-	}
-	if player.Money < 0 {
-		pool.handleBankruptcy(client)
-	}
+	pool.declareBankruptcy(player)
+	pool.nextTurn() // does nothing if the game is over
 }
 
 // ---------------------------------------------------------------------------

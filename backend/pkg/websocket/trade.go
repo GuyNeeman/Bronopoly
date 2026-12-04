@@ -1,8 +1,8 @@
 package websocket
 
-// Player deals: the current player offers money and/or tiles to another
-// player and asks for money and/or tiles back. The other player accepts or
-// declines. Only one offer can be open at a time.
+// Player deals: a player offers money and/or tiles to another player and asks
+// for money and/or tiles back. The other player accepts or declines.
+// Anyone in the game can trade at any time. Only one offer can be open at a time.
 
 // Trade is an open offer. It is part of GameState, so everyone sees it.
 type Trade struct {
@@ -14,10 +14,14 @@ type Trade struct {
 	WantTiles  []int  `json:"wantTiles"`  // tiles From wants
 }
 
-// handleProposeTrade: the current player makes an offer, before rolling.
+// handleProposeTrade: a player makes an offer. It doesn't have to be their turn.
 func (pool *Pool) handleProposeTrade(client *Client, in IncomingAction) {
-	player := pool.requireTurn(client, PhaseRoll)
+	player := pool.playerOf(client)
 	if player == nil {
+		return
+	}
+	if pool.GameState.Phase == PhaseOver {
+		client.send(Message{Type: MsgError, Body: "Das Spiel ist vorbei"})
 		return
 	}
 	if pool.GameState.Trade != nil {
@@ -71,6 +75,9 @@ func (pool *Pool) handleAcceptTrade(client *Client) {
 
 	pool.GameState.Trade = nil
 	pool.sendAll(Message{Type: MsgTrade, Body: to.Name + " hat den Handel mit " + from.Name + " angenommen"})
+
+	// If the player in debt has money again, their turn ends.
+	pool.checkDebtPaid()
 }
 
 // handleDeclineTrade: the other player says no, or the offering player takes it back.
@@ -99,7 +106,12 @@ func (pool *Pool) tradeIsValid(trade *Trade) bool {
 	if trade.OfferMoney < 0 || trade.WantMoney < 0 {
 		return false
 	}
-	if from.Money < trade.OfferMoney || to.Money < trade.WantMoney {
+	// Only check money that is really paid. A player in debt (negative money)
+	// can still trade tiles for money.
+	if trade.OfferMoney > 0 && from.Money < trade.OfferMoney {
+		return false
+	}
+	if trade.WantMoney > 0 && to.Money < trade.WantMoney {
 		return false
 	}
 	if !pool.ownsAll(from, trade.OfferTiles) || !pool.ownsAll(to, trade.WantTiles) {

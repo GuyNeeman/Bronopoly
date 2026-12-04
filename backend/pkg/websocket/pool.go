@@ -130,6 +130,10 @@ func (pool *Pool) handleAction(a action) {
 		pool.handleAcceptTrade(a.client)
 	case ActionDeclineTrade:
 		pool.handleDeclineTrade(a.client)
+	case ActionSellProperty:
+		pool.handleSellProperty(a.client, a.in.Tile)
+	case ActionDeclareBankruptcy:
+		pool.handleBankruptcy(a.client)
 	}
 
 	// After every action, send everyone the new state.

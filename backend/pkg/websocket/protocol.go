@@ -23,6 +23,7 @@ const (
 	MsgBuyProperty = 11 //
 	MsgTrade       = 12 // string: trade accepted / declined
 	MsgGameOver    = 13 // GameResults: the game has ended, with the winner
+	MsgDebt        = 14 // string: name of the player who is in debt
 )
 
 // Message is the envelope for everything the server sends.
@@ -82,6 +83,10 @@ const (
 	ActionProposeTrade = "PROPOSE_TRADE"
 	ActionAcceptTrade  = "ACCEPT_TRADE"
 	ActionDeclineTrade = "DECLINE_TRADE" // also used to take back your own offer
+
+	// Debt
+	ActionSellProperty      = "SELL_PROPERTY"      // sell a tile to the bank for half its price
+	ActionDeclareBankruptcy = "DECLARE_BANKRUPTCY" // give up
 )
 
 // IncomingAction is every message a client can send. Which fields are set depends on Action.
@@ -100,6 +105,9 @@ type IncomingAction struct {
 	OfferTiles []int  `json:"offerTiles"`
 	WantMoney  int    `json:"wantMoney"`
 	WantTiles  []int  `json:"wantTiles"`
+
+	// SELL_PROPERTY
+	Tile int `json:"tile"` // tile number 0-39
 }
 
 // ---------------------------------------------------------------------------
