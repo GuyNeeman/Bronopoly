@@ -80,6 +80,14 @@ func (pool *Pool) Start() {
 			delete(pool.Clients, client)
 			fmt.Println("Size of Connection Pool: ", len(pool.Clients))
 
+			// If the owner left, someone else becomes the owner.
+			if client.ID == pool.OwnerID {
+				for c := range pool.Clients {
+					pool.OwnerID = c.ID
+					break
+				}
+			}
+
 			// Close empty game rooms (never the lobby).
 			if len(pool.Clients) == 0 && pool.ID != "" {
 				manager.Remove(pool.ID)
@@ -105,7 +113,7 @@ func (pool *Pool) handleAction(a action) {
 
 	switch a.in.Action {
 	case ActionStartGame:
-		pool.CreateGame()
+		pool.CreateGame(a.client)
 	case ActionRollDice:
 		pool.HandleRollDice(a.client)
 	case ActionBuyProperty:

@@ -39,6 +39,7 @@ type GameState struct {
 	Phase       string    `json:"phase"`
 	Tiles       []tile    `json:"tiles"` // this room's own board
 	Trade       *Trade    `json:"trade"` // open player deal, or null
+	Started     bool      `json:"started"`
 }
 
 type GameResults struct {
@@ -91,9 +92,22 @@ func (pool *Pool) currentPlayer() *Player {
 // Starting
 // ---------------------------------------------------------------------------
 
-func (pool *Pool) CreateGame() {
+func (pool *Pool) CreateGame(client *Client) {
+	if client.ID != pool.OwnerID {
+		client.send(Message{Type: MsgError, Body: "Nur der Besitzer kann ein neues Spiel erstellen"})
+		return
+	}
+	if len(pool.Clients) < 2 {
+		client.send(Message{Type: MsgError, Body: "Es müssen mindestens 2 Spieler im Spiel sein"})
+		return
+	}
+	if pool.GameState.Started {
+		client.send(Message{Type: MsgError, Body: "Das Spiel läuft bereits"})
+		return
+	}
 	settings := pool.GameSettings
 	pool.GameState = NewGameState() // also gives a fresh board with nothing owned
+	pool.GameState.Started = true
 	pool.GameState.Phase = PhaseRoll
 	pool.GameResults = GameResults{} // forget the winner of the last game
 
@@ -477,6 +491,7 @@ func (pool *Pool) GameEnd() {
 	pool.GameResults.Winner = *winner
 	pool.GameState.Phase = PhaseOver // no action needs this phase, so nothing works anymore
 	pool.GameState.Trade = nil
+	pool.GameState.Started = false
 
 	pool.sendAll(Message{Type: MsgGameOver, Body: pool.GameResults})
 }
