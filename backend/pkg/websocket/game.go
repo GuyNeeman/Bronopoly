@@ -1,6 +1,8 @@
 package websocket
 
-// Game rules: starting a game, rolling dice, landing on tiles, buying, prison.
+// Game rules: starting a game, rolling dice, landing on tiles, prison, debt,
+// bankruptcy and the end of the game. Properties (buying, rent, houses) are in
+// property.go.
 //
 // All game data lives in Pool.GameState. A Client is only a connection: to
 // change a player's money or position, look the player up with pool.player().
@@ -8,7 +10,6 @@ package websocket
 import (
 	"fmt"
 	"math/rand"
-	"time"
 )
 
 type Player struct {
@@ -24,7 +25,7 @@ type Player struct {
 
 type GameSettings struct {
 	StartingMoney  int  `json:"startMoney"` // key name used by the frontend
-	BoardSize      int  `json:"boardSize"`
+	BoardSize      int  `json:"boardSize"`  // not used: there is only the board with 40 tiles
 	RoundMoney     int  `json:"roundMoney"`
 	VacationCash   bool `json:"vacationCash"`
 	Auction        bool `json:"auction"`
@@ -32,14 +33,27 @@ type GameSettings struct {
 	EvenBuildings  bool `json:"evenBuildings"`
 }
 
+// withDefaults fills in the settings the frontend left out (0 means "not set").
+func withDefaults(s GameSettings) GameSettings {
+	if s.StartingMoney <= 0 {
+		s.StartingMoney = 1500
+	}
+	if s.RoundMoney <= 0 {
+		s.RoundMoney = 200
+	}
+	return s
+}
+
 // GameState is the single source of truth for a running game.
 type GameState struct {
 	Players     []*Player `json:"players"` // in turn order
 	CurrentTurn int       `json:"currentTurn"`
 	Phase       string    `json:"phase"`
-	Tiles       []tile    `json:"tiles"` // this room's own board
-	Trade       *Trade    `json:"trade"` // open player deal, or null
-	Started     bool      `json:"started"`
+	Tiles       []tile    `json:"tiles"`       // this room's own board
+	Trade       *Trade    `json:"trade"`       // open player deal, or null
+	Started     bool      `json:"started"`     // true while a game is running
+	LastDice    int       `json:"lastDice"`    // total of the last roll (for utility rent)
+	VacationPot int       `json:"vacationPot"` // money waiting on "Ferien" (vacationCash setting)
 }
 
 type GameResults struct {
@@ -88,6 +102,16 @@ func (pool *Pool) currentPlayer() *Player {
 	return pool.GameState.Players[pool.GameState.CurrentTurn]
 }
 
+// clientOf returns the connection of the player with this ID, or nil if they are offline.
+func (pool *Pool) clientOf(playerID string) *Client {
+	for c := range pool.Clients {
+		if c.ID == playerID {
+			return c
+		}
+	}
+	return nil
+}
+
 // ---------------------------------------------------------------------------
 // Starting
 // ---------------------------------------------------------------------------
@@ -133,17 +157,17 @@ func (pool *Pool) CreateGame(client *Client) {
 
 // What the game is waiting for (GameState.Phase).
 //
-//	roll    -> the current player may roll (and pay for prison)
+//	roll    -> the current player may roll (and pay for prison, use a jail card, buy houses)
 //	decide  -> they landed on a free property: BUY_PROPERTY or DECLINE
 //	auction -> the property is being auctioned; the turn ends when it's over
-//	over    -> the game has ended (see GameEnd)
 //	debt    -> the current player has negative money: SELL_PROPERTY, trade or DECLARE_BANKRUPTCY
+//	over    -> the game has ended (see GameEnd)
 const (
 	PhaseRoll    = "roll"
 	PhaseDecide  = "decide"
 	PhaseAuction = "auction"
-	PhaseOver    = "over"
 	PhaseDebt    = "debt"
+	PhaseOver    = "over"
 )
 
 // requireTurn returns the client's player if it's their turn and the game is in
@@ -176,11 +200,10 @@ func (pool *Pool) HandleRollDice(client *Client) {
 
 	oldPosition := player.Position
 
-	r := rand.New(rand.NewSource(time.Now().UnixNano()))
-
-	dice1 := r.Intn(6) + 1
-	dice2 := r.Intn(6) + 1
+	dice1 := rand.Intn(6) + 1
+	dice2 := rand.Intn(6) + 1
 	totalStep := dice1 + dice2
+	pool.GameState.LastDice = totalStep
 
 	//Make sure Player is still in jail and handle all that :)
 	if player.InJail {
@@ -192,7 +215,7 @@ func (pool *Pool) HandleRollDice(client *Client) {
 			player.RoundsInJail++
 			// After 3 failed rolls they have to pay and are free.
 			if player.RoundsInJail >= 3 {
-				player.Money -= prisonFee
+				pool.payBank(player, prisonFee)
 				player.InJail = false
 				player.RoundsInJail = 0
 				pool.HandlePlayerDebt(player)
@@ -203,7 +226,7 @@ func (pool *Pool) HandleRollDice(client *Client) {
 			return
 		}
 	} else {
-		player.Position = (player.Position + totalStep) % 40
+		player.Position = (player.Position + totalStep) % len(pool.GameState.Tiles)
 	}
 
 	// Give Player their money if they pass the start field (double for landing on it).
@@ -241,7 +264,8 @@ func (pool *Pool) HandleRollDice(client *Client) {
 }
 
 // nextTurn passes the turn to the next player, who starts by rolling.
-// Every turn ends with exactly one call to it.
+// Every turn ends with exactly one call to it. Bankrupt and offline players
+// are skipped.
 func (pool *Pool) nextTurn() {
 	// The game is over: there is no next turn.
 	if pool.GameState.Phase == PhaseOver {
@@ -251,7 +275,8 @@ func (pool *Pool) nextTurn() {
 	players := pool.GameState.Players
 	for i := 0; i < len(players); i++ {
 		pool.GameState.CurrentTurn = (pool.GameState.CurrentTurn + 1) % len(players)
-		if !pool.currentPlayer().IsBankrupt {
+		next := pool.currentPlayer()
+		if !next.IsBankrupt && pool.clientOf(next.ID) != nil {
 			break
 		}
 	}
@@ -261,21 +286,34 @@ func (pool *Pool) nextTurn() {
 
 // HandlePlayerLanding applies the effect of the tile the player is standing on.
 func (pool *Pool) HandlePlayerLanding(player *Player) {
-	t := &pool.GameState.Tiles[player.Position]
+	t := pool.tileOf(player)
 
 	switch t.Type {
 	case "tax":
-		player.Money -= t.Price
+		pool.payBank(player, t.Price)
 	case "goToJail":
 		player.Position = 10
 		player.InJail = true
 		player.RoundsInJail = 0
+	case "vacation":
+		// The player gets everything that was paid to the bank (vacationCash setting).
+		player.Money += pool.GameState.VacationPot
+		pool.GameState.VacationPot = 0
 	case "property", "airport", "utility":
 		pool.handleProperty(player, t)
 	case "chance":
 		pool.useCard(player, drawCard(chanceCards))
 	case "community":
 		pool.useCard(player, drawCard(communityCards))
+	}
+}
+
+// payBank takes money from the player for the bank: taxes, fees and cards.
+// With the vacationCash setting, the money goes into the pot on "Ferien".
+func (pool *Pool) payBank(player *Player, amount int) {
+	player.Money -= amount
+	if pool.GameSettings.VacationCash {
+		pool.GameState.VacationPot += amount
 	}
 }
 
@@ -291,168 +329,21 @@ func (pool *Pool) useCard(player *Player, card Card) {
 	if player.Position == oldPosition || player.InJail {
 		return
 	}
-	pool.HandlePlayerLanding(player)
 
-	// "Pay the owner double rent": landing already paid it once, so pay it once more.
+	// Two cards change the rent on someone else's airport or utility.
 	t := pool.tileOf(player)
-	if card.Type == "nearestAirportDouble" && t.OwnerID != nil {
-		pool.handleProperty(player, t)
-	}
-}
-
-// HandlePlayerDebt puts the game in "debt" if the player has negative money.
-// The turn then waits until they sell enough or give up.
-func (pool *Pool) HandlePlayerDebt(player *Player) {
-	if player.Money < 0 {
-		pool.GameState.Phase = PhaseDebt
-		pool.sendAll(Message{Type: MsgDebt, Body: player.Name})
-	}
-}
-
-// checkDebtPaid ends the turn once the player in debt has money again.
-func (pool *Pool) checkDebtPaid() {
-	if pool.GameState.Phase == PhaseDebt && pool.currentPlayer().Money >= 0 {
-		pool.nextTurn()
-	}
-}
-
-// ---------------------------------------------------------------------------
-// Properties
-// ---------------------------------------------------------------------------
-
-func (pool *Pool) handleProperty(player *Player, t *tile) {
-	if t.OwnerID == nil {
-		//Ask Player if they want to buy the property
-		// If they're offline nobody can answer, so the turn just goes on.
-		if c := pool.clientOf(player.ID); c != nil {
-			c.send(Message{Type: MsgBuyProperty, Body: t.Name})
-			pool.GameState.Phase = PhaseDecide
+	if t.OwnerID != "" && t.OwnerID != player.ID {
+		switch card.Type {
+		case "nearestAirportDouble":
+			pool.payRent(player, t, pool.rentFor(t)*2)
+			return
+		case "nearestUtility":
+			pool.payRent(player, t, pool.GameState.LastDice*10)
+			return
 		}
-		return
-	}
-	// No rent on your own property, or if the tile has no rent value yet.
-	if *t.OwnerID == player.ID || t.Tax == nil {
-		return
 	}
 
-	owner := pool.player(*t.OwnerID)
-
-	// With this setting, an owner in prison gets no rent.
-	if pool.GameSettings.NoRentInPrison && owner.InJail {
-		return
-	}
-
-	pool.handleTax(t)
-	player.Money -= *t.Tax
-	owner.Money += *t.Tax
-}
-
-// handleBuy is the answer "yes" to MsgBuyProperty.
-func (pool *Pool) handleBuy(client *Client) {
-	player := pool.requireTurn(client, PhaseDecide)
-	if player == nil {
-		return
-	}
-	if !pool.buyProperty(player, pool.tileOf(player)) {
-		// Stay in "decide": the player can still DECLINE.
-		client.send(Message{Type: MsgError, Body: "Nicht genug Geld"})
-		return
-	}
-	pool.nextTurn()
-}
-
-// handleDecline is the answer "no" to MsgBuyProperty.
-func (pool *Pool) handleDecline(client *Client) {
-	player := pool.requireTurn(client, PhaseDecide)
-	if player == nil {
-		return
-	}
-	if pool.GameSettings.Auction {
-		pool.startAuction(pool.tileOf(player)) // endAuction ends the turn
-		return
-	}
-	pool.nextTurn()
-}
-
-// buyProperty buys t for the player. Returns false if they can't afford it.
-func (pool *Pool) buyProperty(player *Player, t *tile) bool {
-	if player.Money < t.Price {
-		return false
-	}
-
-	player.Money -= t.Price
-
-	ownerID := player.ID
-	t.OwnerID = &ownerID
-	return true
-}
-
-func (pool *Pool) handleTax(t *tile) {
-	if t.House == nil || t.Tax == nil {
-		return
-	}
-
-	switch *t.House {
-	case 1:
-		newTax := int(float64(*t.BaseTax) * 1.5)
-		t.Tax = &newTax
-	case 2:
-		newTax := int(float64(*t.BaseTax) * 2.5)
-		t.Tax = &newTax
-	case 3:
-		newTax := int(float64(*t.BaseTax) * 4.0)
-		t.Tax = &newTax
-	case 4:
-		newTax := int(float64(*t.BaseTax) * 6.0)
-		t.Tax = &newTax
-	case 5:
-		newTax := int(float64(*t.BaseTax) * 10.0)
-		t.Tax = &newTax
-	default:
-		t.Tax = t.BaseTax
-	}
-}
-
-func (pool *Pool) handleBuyHouse(player *Player, t *tile) {
-	if t.Type != "property" {
-		return
-	}
-	if t.OwnerID == nil || *t.OwnerID != player.ID {
-		return
-	}
-	if t.House == nil {
-		t.House = intPtr(0)
-	}
-	if *t.House >= 5 {
-		return
-	}
-	if player.Money < *t.HousePrice {
-		return
-	}
-
-	player.Money -= *t.HousePrice
-	*t.House++
-
-}
-
-// handleSellProperty sells a tile back to the bank for half its price.
-func (pool *Pool) handleSellProperty(client *Client, tileNumber int) {
-	player := pool.requireTurn(client, PhaseDebt)
-	if player == nil {
-		return
-	}
-	if !pool.ownsAll(player, []int{tileNumber}) {
-		client.send(Message{Type: MsgError, Body: "Das gehört dir nicht"})
-		return
-	}
-
-	t := &pool.GameState.Tiles[tileNumber]
-	player.Money += t.Price / 2
-	t.OwnerID = nil
-	t.House = nil
-	t.Level = nil
-
-	pool.checkDebtPaid()
+	pool.HandlePlayerLanding(player)
 }
 
 // ---------------------------------------------------------------------------
@@ -477,23 +368,29 @@ func (pool *Pool) PayForPrison(client *Client) {
 		client.send(Message{Type: MsgError, Body: "Nicht genug Geld"})
 		return
 	}
-	player.Money -= prisonFee
+	pool.payBank(player, prisonFee)
 	player.InJail = false
 	player.RoundsInJail = 0
 }
 
 // ---------------------------------------------------------------------------
-// ClientOf
+// Debt
 // ---------------------------------------------------------------------------
 
-// clientOf returns the connection of the player with this ID, or nil if they are offline.
-func (pool *Pool) clientOf(playerID string) *Client {
-	for c := range pool.Clients {
-		if c.ID == playerID {
-			return c
-		}
+// HandlePlayerDebt puts the game in "debt" if the player has negative money.
+// The turn then waits until they sell enough or give up.
+func (pool *Pool) HandlePlayerDebt(player *Player) {
+	if player.Money < 0 {
+		pool.GameState.Phase = PhaseDebt
+		pool.sendAll(Message{Type: MsgDebt, Body: player.Name})
 	}
-	return nil
+}
+
+// checkDebtPaid ends the turn once the player in debt has money again.
+func (pool *Pool) checkDebtPaid() {
+	if pool.GameState.Phase == PhaseDebt && pool.currentPlayer().Money >= 0 {
+		pool.nextTurn()
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -506,13 +403,12 @@ func (pool *Pool) declareBankruptcy(player *Player) {
 	player.IsBankrupt = true
 	player.Money = 0
 
-	// Free their properties and reset them.
+	// Free their properties and remove the houses.
 	for i := range pool.GameState.Tiles {
 		t := &pool.GameState.Tiles[i]
-		if t.OwnerID != nil && *t.OwnerID == player.ID {
-			t.OwnerID = nil
-			t.Level = nil
-			t.House = nil
+		if t.OwnerID == player.ID {
+			t.OwnerID = ""
+			t.Houses = 0
 		}
 	}
 

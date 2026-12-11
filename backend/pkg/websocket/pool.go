@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"runtime/debug"
+	"time"
 )
 
 type Pool struct {
@@ -27,7 +28,8 @@ type Pool struct {
 	GameState    GameState
 	GameSettings GameSettings
 	GameResults  GameResults
-	auction      *auction // running auction, or nil
+	auction      *auction    // running auction, or nil
+	awayTimer    *time.Timer // runs while the current player is offline, or nil (see away.go)
 
 	done chan struct{} // closed when this room's Start() loop stops
 }
@@ -67,10 +69,14 @@ func (pool *Pool) Start() {
 		case <-pool.auctionTimeout():
 			pool.endAuction()
 			pool.sendState()
+		case <-pool.awayTimeout():
+			pool.playerAway()
+			pool.sendState()
 		case client := <-pool.Register:
 			pool.Clients[client] = true
 			fmt.Println("Size of Connection Pool: ", len(pool.Clients))
 			pool.sendAll(Message{Type: MsgChat, Body: "New User Joined..."})
+			pool.sendRoomInfo()
 			// If a game is running, show the new player the board.
 			if pool.gameRunning() {
 				client.send(pool.stateMessage())
@@ -94,7 +100,10 @@ func (pool *Pool) Start() {
 				fmt.Println("Room closed:", pool.ID)
 				return
 			}
+			pool.playerLeft(client)
 			pool.sendAll(Message{Type: MsgChat, Body: "User Disconnected..."})
+			pool.sendRoomInfo()
+			pool.sendState()
 
 		case message := <-pool.Broadcast:
 			fmt.Println("Sending message to all clients in Pool")
@@ -136,6 +145,8 @@ func (pool *Pool) handleAction(a action) {
 		pool.handleBankruptcy(a.client)
 	case ActionUseJailCard:
 		pool.handleGetOutOfJail(a.client)
+	case ActionBuyHouse:
+		pool.handleBuyHouse(a.client, a.in.Tile)
 	}
 
 	// After every action, send everyone the new state.
@@ -151,6 +162,18 @@ func (pool *Pool) sendState() {
 	if pool.gameRunning() {
 		pool.sendAll(pool.stateMessage())
 	}
+}
+
+// sendRoomInfo tells everyone in a game room who is there and who the owner is.
+func (pool *Pool) sendRoomInfo() {
+	if pool.ID == "" {
+		return // not for the lobby
+	}
+	info := RoomInfoData{RoomID: pool.ID, OwnerID: pool.OwnerID, Players: []RoomPlayer{}}
+	for c := range pool.Clients {
+		info.Players = append(info.Players, RoomPlayer{ID: c.ID, Name: c.Name})
+	}
+	pool.sendAll(Message{Type: MsgRoomInfo, Body: info})
 }
 
 func (pool *Pool) stateMessage() Message {

@@ -117,6 +117,10 @@ func (pool *Pool) tradeIsValid(trade *Trade) bool {
 	if !pool.ownsAll(from, trade.OfferTiles) || !pool.ownsAll(to, trade.WantTiles) {
 		return false
 	}
+	// Streets with houses can't be traded (sell them to the bank instead).
+	if pool.hasHouses(trade.OfferTiles) || pool.hasHouses(trade.WantTiles) {
+		return false
+	}
 	return true
 }
 
@@ -126,18 +130,27 @@ func (pool *Pool) ownsAll(player *Player, tiles []int) bool {
 		if n < 0 || n >= len(pool.GameState.Tiles) {
 			return false
 		}
-		t := pool.GameState.Tiles[n]
-		if t.OwnerID == nil || *t.OwnerID != player.ID {
+		if pool.GameState.Tiles[n].OwnerID != player.ID {
 			return false
 		}
 	}
 	return true
 }
 
+// hasHouses returns true if any tile in the list has houses on it.
+// Only call it after ownsAll, which checks that the tile numbers are valid.
+func (pool *Pool) hasHouses(tiles []int) bool {
+	for _, n := range tiles {
+		if pool.GameState.Tiles[n].Houses > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // giveTiles makes the player the new owner of these tiles.
 func (pool *Pool) giveTiles(tiles []int, player *Player) {
 	for _, n := range tiles {
-		ownerID := player.ID
-		pool.GameState.Tiles[n].OwnerID = &ownerID
+		pool.GameState.Tiles[n].OwnerID = player.ID
 	}
 }

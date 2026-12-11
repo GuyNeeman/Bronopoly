@@ -15,12 +15,12 @@ const (
 	MsgRoomCreated = 3  // RoomCreatedData
 	MsgError       = 4  // string
 	MsgGameState   = 5  // GameState: sent after every game action, auction end, and on join
-	MsgRoomInfo    = 6  // room info (not sent yet)
+	MsgRoomInfo    = 6  // RoomInfoData: sent to everyone in a room when someone joins or leaves
 	MsgWelcome     = 7  // WelcomeData
 	MsgLoginFailed = 8  // string
 	MsgAuction     = 9  // auction started / new highest bid / auction ended
-	MsgBid         = 10 //
-	MsgBuyProperty = 11 //
+	MsgBid         = 10 // not used (bids are announced with MsgAuction)
+	MsgBuyProperty = 11 // string: name of the free tile the player can buy
 	MsgTrade       = 12 // string: trade accepted / declined
 	MsgGameOver    = 13 // GameResults: the game has ended, with the winner
 	MsgDebt        = 14 // string: name of the player who is in debt
@@ -46,6 +46,17 @@ type ChatData struct {
 
 type RoomCreatedData struct {
 	RoomID string `json:"roomID"`
+}
+
+type RoomInfoData struct {
+	RoomID  string       `json:"roomID"`
+	OwnerID string       `json:"ownerID"` // only the owner can start the game
+	Players []RoomPlayer `json:"players"` // everyone in the room right now
+}
+
+type RoomPlayer struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 type DiceRollData struct {
@@ -80,6 +91,7 @@ const (
 	ActionBid          = "BID"
 	ActionPayForPrison = "PAYFORPRISON"
 	ActionUseJailCard  = "USE_JAIL_CARD" // use a "Gefängnis frei" card
+	ActionBuyHouse     = "BUY_HOUSE"     // build a house on a street (tile)
 
 	// Player deals
 	ActionProposeTrade = "PROPOSE_TRADE"
@@ -108,7 +120,7 @@ type IncomingAction struct {
 	WantMoney  int    `json:"wantMoney"`
 	WantTiles  []int  `json:"wantTiles"`
 
-	// SELL_PROPERTY
+	// SELL_PROPERTY, BUY_HOUSE
 	Tile int `json:"tile"` // tile number 0-39
 }
 

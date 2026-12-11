@@ -84,6 +84,7 @@ type Session struct {
 	PlayerID string
 	Nickname string
 	Color    string
+	RoomID   string  // the game room the player is in, "" for the lobby
 	client   *Client // the connection currently using this session, or nil
 }
 
@@ -126,6 +127,27 @@ func (s *SessionStore) Resume(token string, c *Client) (sess *Session, old *Clie
 	old = sess.client
 	sess.client = c
 	return sess, old, true
+}
+
+// SetRoom remembers which room the player is in.
+func (s *SessionStore) SetRoom(token string, roomID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if sess, ok := s.byToken[token]; ok {
+		sess.RoomID = roomID
+	}
+}
+
+// RoomOf returns the room the player was in last, or "" for the lobby.
+func (s *SessionStore) RoomOf(token string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if sess, ok := s.byToken[token]; ok {
+		return sess.RoomID
+	}
+	return ""
 }
 
 // Detach clears the session's client, but only if it is still c

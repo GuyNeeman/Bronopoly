@@ -71,9 +71,17 @@ func (pool *Pool) endAuction() {
 		return
 	}
 
+	// The winner may have spent money in a trade since bidding.
+	if a.highestBidder.Money < a.highestBid {
+		pool.sendAll(Message{
+			Type: MsgAuction,
+			Body: "Auktion beendet! " + a.highestBidder.Name + " kann nicht mehr bezahlen.",
+		})
+		return
+	}
+
 	a.highestBidder.Money -= a.highestBid
-	ownerID := a.highestBidder.ID
-	a.tile.OwnerID = &ownerID
+	a.tile.OwnerID = a.highestBidder.ID
 
 	pool.sendAll(Message{
 		Type: MsgAuction,

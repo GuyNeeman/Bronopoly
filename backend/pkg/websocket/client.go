@@ -63,8 +63,14 @@ func (c *Client) Read() {
 	}
 	defer sessions.Detach(c.token, c)
 
-	Lobby.join(c)
-	c.Pool = Lobby
+	// After a page reload the player goes back into their room. Otherwise into the lobby.
+	room, ok := manager.Get(sessions.RoomOf(c.token))
+	if ok && room.join(c) {
+		c.Pool = room
+	} else {
+		Lobby.join(c)
+		c.Pool = Lobby
+	}
 	// Must be a closure: c.Pool changes when the client switches rooms.
 	// "defer c.Pool.leave(c)" would always leave the lobby.
 	defer func() { c.Pool.leave(c) }()
@@ -89,7 +95,7 @@ func (c *Client) Read() {
 
 			newPool := NewPool()
 			newPool.ID = roomID
-			newPool.GameSettings = incoming.Settings
+			newPool.GameSettings = withDefaults(incoming.Settings)
 			newPool.OwnerID = c.ID
 			go newPool.Start()
 
@@ -120,7 +126,7 @@ func (c *Client) Read() {
 		// Game: handed to the room loop, the only place that changes game state.
 		case ActionStartGame, ActionRollDice, ActionBuyProperty, ActionDecline, ActionBid, ActionPayForPrison,
 			ActionProposeTrade, ActionAcceptTrade, ActionDeclineTrade,
-			ActionSellProperty, ActionDeclareBankruptcy, ActionUseJailCard:
+			ActionSellProperty, ActionDeclareBankruptcy, ActionUseJailCard, ActionBuyHouse:
 			c.Pool.act(action{client: c, in: incoming})
 
 		default:
@@ -142,6 +148,7 @@ func (c *Client) switchPool(newPool *Pool) bool {
 
 	if newPool.join(c) {
 		c.Pool = newPool
+		sessions.SetRoom(c.token, newPool.ID) // so a page reload brings them back here
 		return true
 	}
 
@@ -150,6 +157,7 @@ func (c *Client) switchPool(newPool *Pool) bool {
 	}
 	Lobby.join(c)
 	c.Pool = Lobby
+	sessions.SetRoom(c.token, "")
 	return false
 }
 

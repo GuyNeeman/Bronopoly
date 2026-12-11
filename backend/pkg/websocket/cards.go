@@ -214,7 +214,11 @@ func drawCard(deck []Card) Card {
 func (pool *Pool) executeCard(card Card, player *Player) {
 	switch card.Type {
 	case "money":
-		player.Money += card.Amount
+		if card.Amount < 0 {
+			pool.payBank(player, -card.Amount) // paying goes to the bank
+		} else {
+			player.Money += card.Amount
+		}
 
 	case "move":
 		pool.moveForwardTo(player, card.Target)
@@ -251,14 +255,19 @@ func (pool *Pool) executeCard(card Card, player *Player) {
 	case "collectEachPlayer":
 		for _, p := range pool.GameState.Players {
 			if p.ID != player.ID && !p.IsBankrupt {
-				p.Money -= card.Amount
-				player.Money += card.Amount
+				// It's not their turn, so they can't go into debt: they pay what they have.
+				amount := card.Amount
+				if p.Money < amount {
+					amount = p.Money
+				}
+				p.Money -= amount
+				player.Money += amount
 			}
 		}
 
 	case "repairs":
 		houses, hotels := pool.countBuildings(player)
-		player.Money -= houses*card.HouseCost + hotels*card.HotelCost
+		pool.payBank(player, houses*card.HouseCost+hotels*card.HotelCost)
 	}
 }
 
@@ -284,23 +293,19 @@ func (pool *Pool) nextTileOfType(from int, tileType string) int {
 	return from
 }
 
+// countBuildings returns how many houses and hotels the player has.
 func (pool *Pool) countBuildings(player *Player) (int, int) {
 	houses := 0
 	hotels := 0
 
-	for _, p := range pool.GameState.Tiles {
-		if p.OwnerID == nil || p.House == nil {
+	for _, t := range pool.GameState.Tiles {
+		if t.OwnerID != player.ID {
 			continue
 		}
-
-		if *p.OwnerID != player.ID {
-			continue
-		}
-
-		if *p.House == 5 {
+		if t.Houses == 5 {
 			hotels++
 		} else {
-			houses += *p.House
+			houses += t.Houses
 		}
 	}
 
