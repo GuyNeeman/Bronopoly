@@ -66,7 +66,10 @@ func (pool *Pool) buyProperty(player *Player, t *tile) bool {
 // ---------------------------------------------------------------------------
 
 // Rent on a street goes up with every house: rent × factor. 5 houses = hotel.
-var houseRentFactor = []float64{1, 1.5, 2.5, 4, 6, 10}
+// These are about the factors of the original game. In simulated games
+// (3-4 players, start money 1500-2000) a game takes about 220-300 turns,
+// which is 1.5-2 hours.
+var houseRentFactor = []float64{1, 5, 15, 40, 55, 70}
 
 // Rent on an airport depends on how many airports the owner has (1 to 4).
 var airportRent = []int{0, 25, 50, 100, 200}
@@ -83,7 +86,12 @@ func (pool *Pool) rentFor(t *tile) int {
 		}
 		return pool.GameState.LastDice * 4
 	default:
-		return int(float64(t.Rent) * houseRentFactor[t.Houses])
+		rent := int(float64(t.Rent) * houseRentFactor[t.Houses])
+		// Without houses, the rent is double if the owner has the whole country.
+		if t.Houses == 0 && pool.ownsCountry(pool.player(t.OwnerID), t.Country) {
+			rent *= 2
+		}
+		return rent
 	}
 }
 
